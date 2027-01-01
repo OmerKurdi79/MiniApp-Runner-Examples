@@ -1,36 +1,45 @@
 # MiniApp Runner Examples
 
-Official standalone MiniApps for [MiniApp Runner](https://github.com/OmerKurdi79/MiniApp-Runner-Release) — hosted in a single repository using GitHub Releases so each MiniApp supports one-tap updates without any backend server.
+Standalone MiniApps for [MiniApp Runner](https://github.com/OmerKurdi79/MiniApp-Runner-Release) — ready to install in one tap and update directly from GitHub Releases.
 
 ## Included MiniApps
 
-- **AGY Pocket** (`agy-pocket-v1.1.0`) — Local Antigravity CLI chat UI over Termux Daemon Bridge
+- **AGY Pocket** (`agy-pocket-v1.1.0`) — Mobile UI for Antigravity CLI over Termux Daemon Bridge
 - **Calculator** (`calculator-v1.0.0`) — Minimal offline dark calculator
-- **Command Deck** (`command-deck-v1.0.0`) — Quick Termux command launcher
+- **Command Deck** (`command-deck-v1.0.0`) — Quick Termux & Shizuku command deck
 - **Gallery** (`gallery-v1.0.0`) — Fast native MediaStore photo/video gallery
-- **MX Lite** (`mx-lite-v1.0.0`) — Lightweight video player using inline/fullscreen ExoPlayer
-- **Power Log** (`power-log-v1.0.0`) — Battery & app power monitor
+- **MX Lite** (`mx-lite-v1.0.0`) — Lightweight video & audio player (ExoPlayer + FFmpeg)
+- **Power Log** (`power-log-v1.0.0`) — Battery & screen-off drain tracker
 - **Quick Notes** (`quick-notes-v1.0.0`) — Minimal offline notes app
-- **RAM Pill** (`ram-pill-v1.0.0`) — Compact RAM & system overlay pill
+- **RAM Pill** (`ram-pill-v1.0.0`) — Compact floating RAM & system monitor
 
-## How to Install
+## Install Any App
 
-1. Open [Releases](https://github.com/OmerKurdi79/MiniApp-Runner-Examples/releases) and download the `.miniapp` file for the app you want.
-2. Open it with **MiniApp Runner** (or import it from the app's import button).
-3. Whenever a new release is published for that app, check **Manage Data & Folder → Check for Update** (or **Settings → MiniApp Updates**).
+1. Open [Releases](https://github.com/OmerKurdi79/MiniApp-Runner-Examples/releases) and tap a `.miniapp` file to download it.
+2. Open it with **MiniApp Runner** (or use **Import** inside the app).
+3. To update later: **Manage Data & Folder → Check for Update**.
 
-## Multi-App Single-Repo Pattern
+## Want to Share Your Own MiniApp?
 
-Want to host multiple MiniApps in one GitHub repository too? Add these optional fields to each MiniApp's `miniapp.json`:
+It only takes 3 quick steps — no server needed:
+
+1. **Export** your MiniApp from MiniApp Runner (gives you one `.miniapp` file).
+2. Upload it as a **Release** on your own GitHub repo (tag it like `v1.0.0`).
+3. Post the link in the **Showcase** tab in MiniApp Runner Discussions.
+
+Want one-tap updates too? Just ask your AI assistant: *"Add `version` and `repo` to my `miniapp.json` for GitHub Releases updates."*
+
+<details>
+<summary><b>Example <code>miniapp.json</code> (optional, for developers)</b></summary>
 
 ```json
 {
-  "name": "RAM Pill",
+  "name": "My App",
   "version": "1.0.0",
-  "repo": "owner/repo",
-  "tagPrefix": "ram-pill-v",
-  "asset": "ram-pill.miniapp"
+  "repo": "your-name/your-repo"
 }
 ```
 
-Publish each update as a GitHub Release tagged `<tagPrefix><version>` (for example `ram-pill-v1.0.1`) with `<asset>` attached. Single-app repos can omit `tagPrefix` and `asset`.
+Hosting multiple MiniApps in **one** repo (like this one)? Add `"tagPrefix": "my-app-v"` and `"asset": "my-app.miniapp"`, and tag releases like `my-app-v1.0.1`.
+
+</details>
