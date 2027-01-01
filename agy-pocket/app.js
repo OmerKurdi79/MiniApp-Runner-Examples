@@ -3,6 +3,7 @@
 
   const bridge = window.Android || window.MiniApp || null;
   const VISIBLE_STEP = 20;
+  const MAX_VISIBLE_TOOLS = 3;
   const MAX_STORED_TEXT = 18000;
   const MAX_STORED_THOUGHT = 6000;
   const MAX_STORED_MSGS_PER_CHAT = 40;
@@ -30,6 +31,7 @@
   ];
 
   const LOCAL_SLASH_CMDS = [
+    { cmd: "/btw", desc: "Quick side question (keeps chat running)", local: true },
     { cmd: "/resume", desc: "Browse and resume Termux AGY chats", local: true },
     { cmd: "/models", desc: "Switch model & reasoning effort", local: true },
     { cmd: "/quota", desc: "View 5h & weekly usage quota", local: true },
@@ -53,14 +55,23 @@
     },
     models: DEFAULT_MODELS.slice(),
     quota: null,
+    quotaLoading: false,
+    quotaTimer: 0,
     commands: LOCAL_SLASH_CMDS.slice(),
     daemonConnected: false,
     daemonStarting: false,
     daemonHost: "127.0.0.1",
     daemonPort: 0,
     daemonError: "",
+    syncingChat: false,
+    syncTimer: 0,
+    pendingSyncChatId: null,
+    needsSyncChatId: null,
     lastPingMs: null,
-    activeTurn: null, // { reqId, chatId, msgIndex, startedAt, phase }
+    activeTurn: null, // compatibility alias pointing to viewed chat's active turn
+    activeTurns: {},  // chatId -> { reqId, chatId, msgIndex, startedAt, lastEventAt, acked, wakeRetried, awaitingWakePayload, ackTimer, wakeTimer }
+    btwActiveReqId: "",
+    btwLastAnswer: "",
     queued: null,     // { prompt, attachments }
     attachments: [],  // [{ id, name, path?, dataUrl?, uploading? }]
     chatTab: "pocket",
@@ -85,12 +96,18 @@
     daemonToggleText: $("daemonToggleText"),
     btnModels: $("btnModels"),
     modelPillText: $("modelPillText"),
+    btnSyncChat: $("btnSyncChat"),
     btnNewChat: $("btnNewChat"),
     btnMore: $("btnMore"),
     connBanner: $("connBanner"),
     connBannerTitle: $("connBannerTitle"),
     connBannerSub: $("connBannerSub"),
     btnReconnect: $("btnReconnect"),
+    btwCard: $("btwCard"),
+    btwQuestion: $("btwQuestion"),
+    btwBody: $("btwBody"),
+    btnBtwCopy: $("btnBtwCopy"),
+    btnBtwClose: $("btnBtwClose"),
     chatScroll: $("chatScroll"),
     earlierWrap: $("earlierWrap"),
     btnShowEarlier: $("btnShowEarlier"),
@@ -275,10 +292,12 @@
           if (m.duration) out.duration = m.duration;
           if (m.usage) out.usage = m.usage;
           if (Array.isArray(m.tools) && m.tools.length) {
-            out.tools = m.tools.slice(-12).map((t) => ({
+            out.tools = m.tools.slice(-24).map((t) => ({
               callId: t.callId || "",
+              name: t.name || "",
               label: t.label || "",
               detail: String(t.detail || "").slice(0, 140),
+              lines: t.lines ? String(t.lines).slice(0, 40) : "",
               output: String(t.output || "").slice(0, 300),
               state: t.state || "DONE",
               duration: t.duration || null,
@@ -345,7 +364,110 @@
     return clean.length > 42 ? clean.slice(0, 42) + "..." : (clean || "New Chat");
   }
 
-  // --- TermuxDaemonBridge (Single Persistent Transport) ---
+  // --- TermuxDaemonBridge (Multi-Chat up to 2 concurrent turns + /btw) ---
+  const ACK_WATCHDOG_MS = 6000;
+  const WAKE_READY_TIMEOUT_MS = 12000;
+  const MAX_CONCURRENT_CHATS = 2;
+
+  function allActiveTurns() {
+    return Object.values(state.activeTurns || {});
+  }
+
+  function activeTurnCount() {
+    return allActiveTurns().length;
+  }
+
+  function getTurnForChat(chatId) {
+    return (chatId && state.activeTurns[chatId]) || null;
+  }
+
+  function findTurnByReqId(reqId) {
+    if (!reqId) return getTurnForChat(state.activeChatId);
+    return allActiveTurns().find((t) => t.reqId === reqId) || null;
+  }
+
+  function syncActiveTurnAlias() {
+    state.activeTurn = getTurnForChat(state.activeChatId);
+  }
+
+  function clearAckWatchdog(turn) {
+    const targets = turn ? [turn] : allActiveTurns();
+    for (const t of targets) {
+      if (t.ackTimer) {
+        clearTimeout(t.ackTimer);
+        t.ackTimer = 0;
+      }
+      if (t.wakeTimer) {
+        clearTimeout(t.wakeTimer);
+        t.wakeTimer = 0;
+      }
+      if (t.quietCheckTimer) {
+        clearTimeout(t.quietCheckTimer);
+        t.quietCheckTimer = 0;
+      }
+    }
+  }
+
+  function markActiveTurnAcked(reqId) {
+    const turn = findTurnByReqId(reqId);
+    if (!turn) return;
+    turn.acked = true;
+    turn.lastEventAt = Date.now();
+    turn.awaitingWakePayload = null;
+    clearAckWatchdog(turn);
+  }
+
+  function startAckWatchdog(reqId, payload) {
+    const turn = findTurnByReqId(reqId);
+    if (!turn) return;
+    clearAckWatchdog(turn);
+    turn.ackTimer = setTimeout(() => {
+      turn.ackTimer = 0;
+      const live = findTurnByReqId(reqId);
+      if (!live || live.acked) return;
+
+      if (live.wakeRetried) {
+        endActiveTurnWithError("Termux did not respond after wake-up. Tap Retry.", reqId);
+        return;
+      }
+
+      live.wakeRetried = true;
+      live.awaitingWakePayload = payload;
+      const m = getActiveTurnMessage(reqId);
+      if (m) {
+        m.phase = "Waking Termux...";
+        scheduleRenderActiveTurn();
+      }
+
+      // Only force-restart daemon if no other healthy turn is currently running.
+      if (activeTurnCount() <= 1) {
+        try {
+          bridge.termuxDaemonStop();
+        } catch {}
+        state.daemonConnected = false;
+        if (!startDaemon(false)) {
+          live.awaitingWakePayload = null;
+          endActiveTurnWithError("Could not wake Termux daemon. Tap Retry.", reqId);
+          return;
+        }
+      } else {
+        if (!sendDaemon(payload)) {
+          live.awaitingWakePayload = null;
+          endActiveTurnWithError("Could not reach Termux daemon. Tap Retry.", reqId);
+          return;
+        }
+      }
+
+      live.wakeTimer = setTimeout(() => {
+        live.wakeTimer = 0;
+        const cur = findTurnByReqId(reqId);
+        if (!cur || cur.acked) return;
+        cur.awaitingWakePayload = null;
+        endActiveTurnWithError("Termux stayed frozen under Battery Saver. Tap Retry.", reqId);
+      }, WAKE_READY_TIMEOUT_MS);
+    }, ACK_WATCHDOG_MS);
+  }
+
   function hasDaemonBridge() {
     return Boolean(bridge && typeof bridge.termuxDaemonStart === "function" && typeof bridge.termuxDaemonSend === "function");
   }
@@ -405,14 +527,29 @@
   }
 
   function stopDaemon() {
-    if (!hasDaemonBridge()) return;
-    try {
-      bridge.termuxDaemonStop();
-    } catch {}
+    if (hasDaemonBridge()) {
+      if (state.daemonConnected) {
+        try {
+          bridge.termuxDaemonSend(JSON.stringify({ type: "shutdown" }));
+        } catch {}
+      }
+      try {
+        bridge.termuxDaemonStop();
+      } catch {}
+    }
+    clearAckWatchdog();
     state.daemonConnected = false;
     state.daemonStarting = false;
     endActiveTurnWithError("Daemon stopped by user.");
     renderConnectionUI();
+    if (bridge && typeof bridge.closeApp === "function") {
+      setTimeout(() => {
+        try {
+          bridge.closeApp();
+        } catch {}
+      }, 220);
+      return;
+    }
     showSnack("Daemon stopped");
   }
 
@@ -448,9 +585,13 @@
   }
 
   function renderConnectionUI() {
-    const busy = Boolean(state.activeTurn);
+    syncActiveTurnAlias();
+    const anyBusy = activeTurnCount() > 0;
+    const viewedBusy = Boolean(state.activeTurn);
+    const inputText = el.promptInput ? el.promptInput.value.trim() : "";
+    const isBtwDraft = inputText.startsWith("/btw ");
     el.connDot.className = "conn-dot";
-    if (busy) {
+    if (anyBusy) {
       el.connDot.classList.add("busy");
     } else if (state.daemonConnected) {
       el.connDot.classList.add("ok");
@@ -508,18 +649,21 @@
       el.diagErrRow.classList.add("hidden");
     }
 
-    // Send/Stop button toggle
-    if (busy) {
+    // Send/Stop button toggle (scoped to viewed chat; allow /btw while busy)
+    if (viewedBusy && !isBtwDraft) {
       el.btnSend.classList.add("stop");
       el.iconSend.classList.add("hidden");
       el.iconStop.classList.remove("hidden");
-      el.btnSend.title = "Stop";
-      el.topProgress.classList.add("active");
+      el.btnSend.title = "Stop this chat";
     } else {
       el.btnSend.classList.remove("stop");
       el.iconSend.classList.remove("hidden");
       el.iconStop.classList.add("hidden");
-      el.btnSend.title = "Send";
+      el.btnSend.title = isBtwDraft ? "Send /btw" : "Send";
+    }
+    if (anyBusy) {
+      el.topProgress.classList.add("active");
+    } else {
       el.topProgress.classList.remove("active");
     }
   }
@@ -535,6 +679,9 @@
   function handleDaemonEvent(msg) {
     const t = msg.type || "";
 
+    // Ignore daemon keep-alive heartbeats in UI parser
+    if (t === "ping" || t === "heartbeat") return;
+
     // Connection lifecycle events
     if (t === "ready" || t === "connected") {
       state.daemonConnected = true;
@@ -543,6 +690,37 @@
       if (msg.port) state.daemonPort = Number(msg.port);
       renderConnectionUI();
       sendDaemon({ type: "agy_commands", id: uid("cmd") });
+      const wakeTurns = allActiveTurns().filter((tr) => tr.awaitingWakePayload && !tr.acked);
+      if (wakeTurns.length) {
+        for (const tr of wakeTurns) {
+          const retryPayload = tr.awaitingWakePayload;
+          const retryReqId = tr.reqId;
+          tr.awaitingWakePayload = null;
+          if (tr.wakeTimer) {
+            clearTimeout(tr.wakeTimer);
+            tr.wakeTimer = 0;
+          }
+          const m = getActiveTurnMessage(retryReqId);
+          if (m) {
+            m.phase = "Starting...";
+            scheduleRenderActiveTurn();
+          }
+          if (sendDaemon(retryPayload)) {
+            startAckWatchdog(retryReqId, retryPayload);
+          } else {
+            endActiveTurnWithError("Failed to resend after waking Termux. Tap Retry.", retryReqId);
+          }
+        }
+      } else {
+        const autoCid = state.pendingSyncChatId || state.needsSyncChatId;
+        if (autoCid) {
+          state.pendingSyncChatId = null;
+          state.needsSyncChatId = null;
+          if (!getTurnForChat(autoCid) && autoCid === state.activeChatId) {
+            syncCurrentChat({ silent: true, allowUnstick: false });
+          }
+        }
+      }
       return;
     }
     if (t === "disconnected" || t === "exit" || t === "bye") {
@@ -550,16 +728,41 @@
       if (t === "exit" && msg.id) return;
       state.daemonConnected = false;
       state.daemonStarting = false;
+      stopChatSyncState();
+      if (allActiveTurns().some((tr) => tr.awaitingWakePayload)) {
+        // Expected transient disconnect while our wake-up restart is in flight.
+        renderConnectionUI();
+        return;
+      }
       if (t !== "bye") {
         state.daemonError = msg.message || "Connection closed.";
       }
-      if (state.activeTurn) {
-        endActiveTurnWithError("Termux daemon disconnected mid-turn.");
+      for (const tr of allActiveTurns()) {
+        const activeChat = getChatById(tr.chatId);
+        if (activeChat && activeChat.conversationId) {
+          state.needsSyncChatId = activeChat.id;
+        }
+        endActiveTurnWithError("Connection dropped — tap Refresh to sync latest reply.", tr.reqId);
       }
+      saveChats();
       renderConnectionUI();
       return;
     }
     if (t === "pong") {
+      const pid = String(msg.id || "");
+      if (pid.startsWith("qchk_")) {
+        for (const tr of allActiveTurns()) {
+          if (tr.pendingQuietPingId === pid) {
+            tr.pendingQuietPingId = "";
+            tr.lastAliveAt = Date.now();
+            if (tr.quietCheckTimer) {
+              clearTimeout(tr.quietCheckTimer);
+              tr.quietCheckTimer = 0;
+            }
+          }
+        }
+        return;
+      }
       if (state.pendingPingTs) {
         state.lastPingMs = Math.max(0.1, performance.now() - state.pendingPingTs);
         state.pendingPingTs = 0;
@@ -576,6 +779,7 @@
 
     // AGY events
     if (t === "agy_ack") {
+      markActiveTurnAcked(msg.id);
       const m = getActiveTurnMessage(msg.id);
       if (m) {
         m.phase = msg.phase || "Starting...";
@@ -583,22 +787,39 @@
       }
       return;
     }
+    if (t === "agy_btw_result") {
+      if (msg.id && state.btwActiveReqId && msg.id !== state.btwActiveReqId) return;
+      if (msg.ok && msg.answer) {
+        state.btwLastAnswer = msg.answer;
+        el.btwBody.textContent = msg.answer;
+        el.btnBtwCopy.classList.remove("hidden");
+      } else {
+        state.btwLastAnswer = "";
+        el.btwBody.textContent = msg.error || "Could not answer /btw question.";
+        el.btnBtwCopy.classList.add("hidden");
+      }
+      el.btwCard.classList.remove("hidden");
+      return;
+    }
     if (t === "agy_phase") {
+      if (!msg.heartbeat) markActiveTurnAcked(msg.id);
+      const turn = findTurnByReqId(msg.id);
       const m = getActiveTurnMessage(msg.id);
-      if (m) {
+      if (m && turn) {
         m.phase = msg.phase || "Thinking...";
         if (msg.conversationId) {
-          const chat = getChatById(state.activeTurn.chatId);
+          const chat = getChatById(turn.chatId);
           if (chat) {
             chat.conversationId = msg.conversationId;
             saveChats();
           }
         }
-        scheduleRenderActiveTurn();
+        if (turn.chatId === state.activeChatId) scheduleRenderActiveTurn();
       }
       return;
     }
     if (t === "agy_thought") {
+      markActiveTurnAcked(msg.id);
       const m = getActiveTurnMessage(msg.id);
       if (m && msg.delta) {
         m.thoughts = (m.thoughts || "") + msg.delta;
@@ -608,6 +829,7 @@
       return;
     }
     if (t === "agy_text") {
+      markActiveTurnAcked(msg.id);
       const m = getActiveTurnMessage(msg.id);
       if (m && msg.delta) {
         m.text = (m.text || "") + msg.delta;
@@ -617,6 +839,7 @@
       return;
     }
     if (t === "agy_steps") {
+      markActiveTurnAcked(msg.id);
       const m = getActiveTurnMessage(msg.id);
       if (m && Array.isArray(msg.steps)) {
         m.steps = msg.steps;
@@ -625,21 +848,26 @@
       return;
     }
     if (t === "agy_tool") {
+      markActiveTurnAcked(msg.id);
       const m = getActiveTurnMessage(msg.id);
       if (m) {
         if (!Array.isArray(m.tools)) m.tools = [];
         const callId = msg.callId || "";
         let existing = callId ? m.tools.find((x) => x.callId === callId) : null;
         if (existing) {
+          if (msg.name) existing.name = msg.name;
           if (msg.detail) existing.detail = msg.detail;
+          if (msg.lines) existing.lines = msg.lines;
           if (msg.output) existing.output = msg.output;
           if (msg.state) existing.state = msg.state;
           if (msg.duration != null) existing.duration = msg.duration;
         } else {
           m.tools.push({
             callId,
+            name: msg.name || "",
             label: msg.label || msg.name || "tool",
             detail: msg.detail || "",
+            lines: msg.lines || "",
             output: msg.output || "",
             state: msg.state || "ACTIVE",
             duration: msg.duration || null,
@@ -659,34 +887,39 @@
       return;
     }
     if (t === "agy_done") {
+      const turn = findTurnByReqId(msg.id);
       const m = getActiveTurnMessage(msg.id);
-      if (m) {
+      if (m && turn) {
         m.status = msg.status || "done";
         m.phase = msg.status === "stopped" ? "Stopped" : "Done";
         m.duration = msg.duration || m.duration || 0;
         if (msg.usage && Object.keys(msg.usage).length) {
           m.usage = msg.usage;
         }
-        const chat = getChatById(state.activeTurn.chatId);
+        const chat = getChatById(turn.chatId);
         if (chat) {
           if (msg.conversationId) chat.conversationId = msg.conversationId;
           chat.updatedAt = Date.now();
+          if (chat.id !== state.activeChatId) {
+            showSnack(`Done: ${chat.title}`);
+          }
         }
       }
-      finishActiveTurn();
+      finishActiveTurn(msg.id);
       return;
     }
     if (t === "agy_error") {
+      const turn = findTurnByReqId(msg.id);
       const m = getActiveTurnMessage(msg.id);
-      if (m) {
+      if (m && turn) {
         m.status = "error";
         m.phase = "Error";
         m.error = msg.message || "Request failed";
         m.duration = msg.duration || 0;
-        const chat = getChatById(state.activeTurn.chatId);
+        const chat = getChatById(turn.chatId);
         if (chat && msg.conversationId) chat.conversationId = msg.conversationId;
       }
-      finishActiveTurn();
+      finishActiveTurn(msg.id);
       return;
     }
 
@@ -727,6 +960,8 @@
       return;
     }
     if (t === "agy_chat_done") {
+      const wasInPlaceSync = Boolean(state.syncingChat);
+      stopChatSyncState();
       if (!msg.ok) {
         state.loadingChatBuf = null;
         showSnack(msg.error || "Failed to load chat");
@@ -740,16 +975,21 @@
           chat = createChat(buf.title, buf.cid);
         } else {
           chat.title = buf.title || chat.title;
-          state.activeChatId = chat.id;
+          if (!wasInPlaceSync) state.activeChatId = chat.id;
         }
-        chat.messages = buf.messages;
+        // Guard against empty sync wiping local history
+        if (buf.messages.length > 0 || !chat.messages.length) {
+          chat.messages = buf.messages;
+        }
         chat.updatedAt = Date.now();
         state.visibleCount = VISIBLE_STEP;
+        state.needsSyncChatId = null;
+        state.pendingSyncChatId = null;
         saveChats();
-        closeAllSheets();
+        if (!wasInPlaceSync) closeAllSheets();
         renderAllMessages();
         scrollToBottom(true);
-        showSnack(`Synced "${chat.title}"`);
+        showSnack(wasInPlaceSync ? "Synced latest replies" : `Synced "${chat.title}"`);
       }
       return;
     }
@@ -789,6 +1029,7 @@
       return;
     }
     if (t === "agy_quota") {
+      setQuotaLoading(false);
       if (msg.ok && Array.isArray(msg.groups)) {
         state.quota = { groups: msg.groups, description: msg.description || "", updatedAt: Date.now() };
         try {
@@ -797,7 +1038,12 @@
         renderQuotaSheet();
         showSnack("Quota updated");
       } else {
-        el.quotaBody.innerHTML = `<div class="muted-note">${escapeHtml(msg.error || "Could not load quota.")}</div>`;
+        if (!state.quota || !Array.isArray(state.quota.groups) || !state.quota.groups.length) {
+          el.quotaBody.innerHTML = `<div class="muted-note">${escapeHtml(msg.error || "Could not load quota.")}</div>`;
+        } else {
+          renderQuotaSheet();
+        }
+        showSnack(msg.error || "Could not load quota");
       }
       return;
     }
@@ -833,25 +1079,68 @@
   }
 
   function getActiveTurnMessage(reqId) {
-    if (!state.activeTurn) return null;
-    if (reqId && state.activeTurn.reqId !== reqId) return null;
-    const chat = getChatById(state.activeTurn.chatId);
+    const turn = findTurnByReqId(reqId);
+    if (!turn) return null;
+    const chat = getChatById(turn.chatId);
     if (!chat) return null;
-    return chat.messages[state.activeTurn.msgIndex] || null;
+    return chat.messages[turn.msgIndex] || null;
   }
 
   function startElapsedTimer() {
-    stopElapsedTimer();
+    if (state.elapsedTimer) return;
     state.elapsedTimer = setInterval(() => {
-      if (!state.activeTurn) {
+      if (activeTurnCount() === 0) {
         stopElapsedTimer();
         return;
       }
+      const now = Date.now();
+      // Silent anti-freeze probe: if any active turn is quiet >= 20s, ping the daemon;
+      // if no pong returns within 3s, gently nudge TermuxService awake without killing agy.
+      for (const tr of allActiveTurns()) {
+        const quietMs = now - (tr.lastEventAt || tr.startedAt || now);
+        const sinceChk = now - (tr.lastQuietCheckAt || 0);
+        if (state.daemonConnected && tr.acked && quietMs >= 20000 && sinceChk >= 20000 && !tr.pendingQuietPingId) {
+          const pid = `qchk_${tr.reqId}_${now}`;
+          tr.lastQuietCheckAt = now;
+          tr.pendingQuietPingId = pid;
+          if (sendDaemon({ type: "ping", id: pid, ts: now })) {
+            tr.quietCheckTimer = setTimeout(() => {
+              tr.quietCheckTimer = 0;
+              if (tr.pendingQuietPingId !== pid) return;
+              tr.pendingQuietPingId = "";
+              if (bridge && typeof bridge.runTermuxAsync === "function") {
+                try {
+                  bridge.runTermuxAsync("true");
+                  showSnack("Nudging Termux awake...");
+                } catch {}
+              }
+            }, 3000);
+          } else {
+            tr.pendingQuietPingId = "";
+          }
+        }
+      }
+      syncActiveTurnAlias();
+      const viewed = state.activeTurn;
+      if (!viewed) return;
       const elp = document.querySelector(".asst-card.streaming .elapsed-pill");
       if (elp) {
-        elp.textContent = formatDuration((Date.now() - state.activeTurn.startedAt) / 1000);
+        elp.textContent = formatDuration((now - viewed.startedAt) / 1000);
       }
-    }, 200);
+      const qp = document.querySelector(".asst-card.streaming .quiet-pill");
+      if (qp) {
+        const phaseText = document.querySelector(".asst-card.streaming .phase-label")?.textContent || "";
+        const silentSec = viewed.lastEventAt
+          ? Math.floor((now - viewed.lastEventAt) / 1000)
+          : 0;
+        if (silentSec >= 4 && !/\(\d+s\)/.test(phaseText)) {
+          qp.textContent = `• ${silentSec}s quiet`;
+          qp.classList.remove("hidden");
+        } else {
+          qp.classList.add("hidden");
+        }
+      }
+    }, 250);
   }
 
   function stopElapsedTimer() {
@@ -861,30 +1150,36 @@
     }
   }
 
-  function endActiveTurnWithError(errText) {
-    if (!state.activeTurn) return;
-    const m = getActiveTurnMessage();
+  function endActiveTurnWithError(errText, reqId) {
+    const turn = findTurnByReqId(reqId);
+    if (!turn) return;
+    const m = getActiveTurnMessage(turn.reqId);
     if (m) {
       m.status = "error";
       m.phase = "Error";
       m.error = errText;
-      m.duration = Math.round(((Date.now() - state.activeTurn.startedAt) / 1000) * 10) / 10;
+      m.duration = Math.round(((Date.now() - turn.startedAt) / 1000) * 10) / 10;
     }
-    finishActiveTurn();
+    finishActiveTurn(turn.reqId);
   }
 
-  function finishActiveTurn() {
-    stopElapsedTimer();
-    const finishedTurn = state.activeTurn;
-    state.activeTurn = null;
+  function finishActiveTurn(reqId) {
+    const finishedTurn = findTurnByReqId(reqId);
+    if (!finishedTurn) return;
+    clearAckWatchdog(finishedTurn);
+    delete state.activeTurns[finishedTurn.chatId];
+    syncActiveTurnAlias();
+    if (activeTurnCount() === 0) stopElapsedTimer();
     saveChats();
     renderConnectionUI();
-    if (finishedTurn && finishedTurn.chatId === state.activeChatId) {
+    if (finishedTurn.chatId === state.activeChatId) {
       renderAllMessages();
       scrollToBottom(false);
+    } else if (!el.sheetChats.classList.contains("hidden")) {
+      renderChatList();
     }
-    // Auto-dispatch queued prompt if present
-    if (state.queued && state.daemonConnected) {
+    // Auto-dispatch queued prompt if present for the viewed chat
+    if (state.queued && state.daemonConnected && !getTurnForChat(state.activeChatId)) {
       const next = state.queued;
       state.queued = null;
       renderQueue();
@@ -904,10 +1199,11 @@
       const card = document.getElementById(`asst-card-${state.activeTurn.msgIndex}`);
       if (card) {
         const thoughtOpen = card.querySelector(".thought-box")?.classList.contains("open") || false;
+        const toolsExpanded = card.dataset.toolsExpanded === "1";
         const openTools = new Set(
-          Array.from(card.querySelectorAll(".tool-chip.open")).map((n) => n.dataset.toolIdx)
+          Array.from(card.querySelectorAll(".tool-chip.open")).map((n) => n.dataset.toolKey || n.dataset.toolIdx)
         );
-        updateAssistantCardEl(card, msg, state.activeTurn.msgIndex, true, thoughtOpen, openTools);
+        updateAssistantCardEl(card, msg, state.activeTurn.msgIndex, true, thoughtOpen, openTools, toolsExpanded);
         scrollToBottom(false);
       } else {
         renderAllMessages();
@@ -915,17 +1211,72 @@
     });
   }
 
-  // --- Send / Stop / Retry / Queue ---
-  function handleSendOrStop() {
-    if (state.activeTurn) {
-      sendDaemon({ type: "agy_stop", id: state.activeTurn.reqId });
-      showSnack("Stopping...");
+  function runBtwQuestion(question) {
+    const q = String(question || "").trim();
+    if (!q) {
+      showSnack("Usage: /btw <question>");
       return;
     }
+    if (!state.daemonConnected) {
+      showSnack("Connect daemon first");
+      return;
+    }
+    const reqId = uid("btw");
+    state.btwActiveReqId = reqId;
+    state.btwLastAnswer = "";
+    el.btwQuestion.textContent = q;
+    el.btwBody.textContent = "Thinking...";
+    el.btnBtwCopy.classList.add("hidden");
+    el.btwCard.classList.remove("hidden");
+
+    const chat = getActiveChat();
+    const recent = (chat && Array.isArray(chat.messages) ? chat.messages : [])
+      .slice(-4)
+      .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${String(m.text || "").slice(0, 350)}`)
+      .join("\n");
+    const ok = sendDaemon({
+      type: "agy_btw",
+      id: reqId,
+      question: q,
+      context: recent,
+      model: state.settings.model,
+      cwd: state.settings.cwd,
+    });
+    if (!ok) {
+      el.btwBody.textContent = "Failed to send /btw question.";
+    }
+  }
+
+  // --- Send / Stop / Retry / Queue ---
+  function handleSendOrStop() {
     const raw = el.promptInput.value.trim();
+
+    // /btw runs in parallel even while the active chat is streaming
+    if (raw.startsWith("/btw ")) {
+      el.promptInput.value = "";
+      autoResizeInput();
+      hideSlashMenu();
+      renderConnectionUI();
+      runBtwQuestion(raw.slice(5));
+      return;
+    }
+
+    syncActiveTurnAlias();
+    if (state.activeTurn) {
+      sendDaemon({ type: "agy_stop", id: state.activeTurn.reqId });
+      showSnack("Stopping this chat...");
+      return;
+    }
     if (!raw && state.attachments.length === 0) return;
 
     // Local slash commands
+    if (raw === "/btw") {
+      showSnack("Type /btw followed by your question");
+      el.promptInput.value = "/btw ";
+      autoResizeInput();
+      el.promptInput.focus();
+      return;
+    }
     if (raw === "/resume") {
       el.promptInput.value = "";
       autoResizeInput();
@@ -985,6 +1336,14 @@
       return;
     }
     const chat = getActiveChat(true);
+    if (getTurnForChat(chat.id)) {
+      showSnack("This chat is already running.");
+      return;
+    }
+    if (activeTurnCount() >= MAX_CONCURRENT_CHATS) {
+      showSnack(`Max ${MAX_CONCURRENT_CHATS} chats running — stop one or wait.`);
+      return;
+    }
     if (chat.messages.length === 0 && chat.title === "New Chat") {
       chat.title = autoTitleFromPrompt(prompt || (atts[0] && atts[0].name) || "Image");
     }
@@ -1008,12 +1367,19 @@
     };
     const msgIndex = chat.messages.push(asstMsg) - 1;
     const reqId = uid("agy");
-    state.activeTurn = {
+    state.activeTurns[chat.id] = {
       reqId,
       chatId: chat.id,
       msgIndex,
       startedAt: Date.now(),
+      lastEventAt: Date.now(),
+      acked: false,
+      wakeRetried: false,
+      awaitingWakePayload: null,
+      ackTimer: 0,
+      wakeTimer: 0,
     };
+    syncActiveTurnAlias();
     saveChats();
     renderAllMessages();
     renderConnectionUI();
@@ -1025,13 +1391,16 @@
       id: reqId,
       prompt: prompt || "Inspect the attached image(s).",
       conversationId: chat.conversationId || "",
+      newChat: !chat.conversationId && chat.messages.length <= 2,
       model: state.settings.model,
       cwd: state.settings.cwd,
       attachmentPaths: atts.map((a) => a.path).filter(Boolean),
     };
     if (!sendDaemon(payload)) {
-      endActiveTurnWithError("Failed to send message over daemon socket.");
+      endActiveTurnWithError("Failed to send message over daemon socket.", reqId);
+      return;
     }
+    startAckWatchdog(reqId, payload);
   }
 
   function retryMessage(msgIndex) {
@@ -1065,8 +1434,9 @@
 
     // Inline code
     text = text.replace(/`([^`\n]+)`/g, '<code class="inline">$1</code>');
-    // Links
+    // Links (http/https clickable, file:// rendered cleanly as inline filename chip)
     text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    text = text.replace(/\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/g, '<code class="inline" title="$2">$1</code>');
     // Bold / Italic
     text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
     text = text.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
@@ -1140,22 +1510,100 @@
     return html;
   }
 
+  // --- Group repeated reads of the same file & extract live preview ---
+  function isReadTool(t) {
+    const nm = String(t.name || t.label || "").toLowerCase();
+    return nm === "read_file" || nm === "view_file" || nm === "read file" || nm === "view file";
+  }
+
+  function groupTools(rawTools) {
+    const result = [];
+    const readMap = new Map();
+    for (let i = 0; i < rawTools.length; i++) {
+      const t = rawTools[i];
+      const detail = String(t.detail || "").trim();
+      const canGroupRead = isReadTool(t) && detail;
+      if (canGroupRead) {
+        const key = `read:${detail}`;
+        if (readMap.has(key)) {
+          const g = readMap.get(key);
+          g.count += 1;
+          if (t.lines && !g.linesList.includes(t.lines)) g.linesList.push(t.lines);
+          if (t.output) g.output = t.output;
+          if (t.duration != null) g.duration = (g.duration || 0) + Number(t.duration || 0);
+          if (t.state === "ACTIVE") g.state = "ACTIVE";
+          else if (g.state !== "ACTIVE") g.state = t.state || g.state;
+          // Move grouped read to latest slot so active reads stay in the last 3
+          const curIdx = result.indexOf(g);
+          if (curIdx >= 0 && curIdx !== result.length - 1) {
+            result.splice(curIdx, 1);
+            result.push(g);
+          }
+          continue;
+        }
+        const entry = {
+          key,
+          label: t.label || "read file",
+          detail,
+          linesList: t.lines ? [t.lines] : [],
+          output: t.output || "",
+          state: t.state || "DONE",
+          duration: t.duration != null ? Number(t.duration) : null,
+          count: 1,
+        };
+        readMap.set(key, entry);
+        result.push(entry);
+      } else {
+        result.push({
+          key: t.callId || `tool:${i}:${t.label || ""}`,
+          label: t.label || "tool",
+          detail,
+          linesList: t.lines ? [t.lines] : [],
+          output: t.output || "",
+          state: t.state || "DONE",
+          duration: t.duration != null ? Number(t.duration) : null,
+          count: 1,
+        });
+      }
+    }
+    return result;
+  }
+
+  function getThoughtPeek(thoughts) {
+    const clean = String(thoughts || "").trim();
+    if (!clean) return "";
+    const lines = clean.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const tail = lines.slice(-2).join(" · ");
+    return tail.length > 160 ? "…" + tail.slice(-159) : tail;
+  }
+
   // --- Rendering Messages ---
-  function updateAssistantCardEl(card, msg, idx, isStreaming, thoughtOpen = false, openTools = new Set()) {
+  function updateAssistantCardEl(card, msg, idx, isStreaming, thoughtOpen = false, openTools = new Set(), toolsExpanded = false) {
     card.className = `asst-card${isStreaming ? " streaming" : ""}`;
+    card.dataset.toolsExpanded = toolsExpanded ? "1" : "0";
     const parts = [];
 
     if (isStreaming) {
-      const elapsed = state.activeTurn ? (Date.now() - state.activeTurn.startedAt) / 1000 : 0;
+      const now = Date.now();
+      const elapsed = state.activeTurn ? (now - state.activeTurn.startedAt) / 1000 : 0;
+      const silentSec = state.activeTurn && state.activeTurn.lastEventAt
+        ? Math.floor((now - state.activeTurn.lastEventAt) / 1000)
+        : 0;
+      const phaseStr = msg.phase || "Thinking...";
+      const qHidden = silentSec < 4 || /\(\d+s\)/.test(phaseStr) ? " hidden" : "";
+      const qText = !qHidden ? `• ${silentSec}s quiet` : "";
       parts.push(
-        `<div class="asst-status-row"><span class="phase-label">${escapeHtml(msg.phase || "Thinking...")}</span><span class="elapsed-pill">${formatDuration(elapsed)}</span></div>`
+        `<div class="asst-status-row"><span class="live-dot"></span><span class="phase-label">${escapeHtml(phaseStr)}</span><span class="quiet-pill${qHidden}">${qText}</span><span class="elapsed-pill">${formatDuration(elapsed)}</span></div>`
       );
     }
 
     if (msg.thoughts) {
       const tLbl = isStreaming ? "Thinking..." : "Thought process";
+      const peekHtml = isStreaming && !thoughtOpen
+        ? `<div class="thought-peek">${escapeHtml(getThoughtPeek(msg.thoughts))}</div>`
+        : "";
       parts.push(
-        `<div class="thought-box${thoughtOpen ? " open" : ""}"><button class="thought-toggle" type="button"><span>${tLbl}</span><span class="chev">›</span></button><div class="thought-content">${escapeHtml(msg.thoughts)}</div></div>`
+        `<div class="thought-box${thoughtOpen ? " open" : ""}"><button class="thought-toggle" type="button"><span>${tLbl}</span><span class="chev">›</span></button>${peekHtml}<div class="thought-content">${escapeHtml(msg.thoughts)}</div></div>`
       );
     }
 
@@ -1170,15 +1618,24 @@
     }
 
     if (Array.isArray(msg.tools) && msg.tools.length) {
-      const tHtml = msg.tools
+      const grouped = groupTools(msg.tools);
+      const hiddenCount = Math.max(0, grouped.length - MAX_VISIBLE_TOOLS);
+      const visible = toolsExpanded ? grouped : grouped.slice(-MAX_VISIBLE_TOOLS);
+      const expandHtml = hiddenCount > 0
+        ? `<button class="tools-expand-btn" type="button">${toolsExpanded ? `Hide earlier (${hiddenCount})` : `+ ${hiddenCount} earlier`}</button>`
+        : "";
+      const tHtml = visible
         .map((t, ti) => {
-          const isOpen = openTools.has(String(ti));
+          const isOpen = openTools.has(t.key) || openTools.has(String(ti));
           const dur = t.duration ? `${Number(t.duration).toFixed(1)}s` : "";
+          const countHtml = t.count > 1 ? `<span class="tool-count-pill">×${t.count}</span>` : "";
+          const linesStr = t.linesList.length ? t.linesList.slice(-2).join(", ") : "";
+          const linesHtml = linesStr ? `<span class="tool-lines">${escapeHtml(linesStr)}</span>` : "";
           const out = t.output ? `<pre class="tool-out">${escapeHtml(t.output)}</pre>` : "";
-          return `<div class="tool-chip${isOpen ? " open" : ""}" data-tool-idx="${ti}"><button class="tool-head" type="button"><span class="tool-dot ${escapeHtml(t.state || "DONE")}"></span><span class="tool-name">${escapeHtml(t.label || "tool")}</span><span class="tool-detail">${escapeHtml(t.detail || "")}</span><span class="tool-dur">${dur}</span></button>${out}</div>`;
+          return `<div class="tool-chip${isOpen ? " open" : ""}" data-tool-idx="${ti}" data-tool-key="${escapeHtml(t.key)}"><button class="tool-head" type="button"><span class="tool-dot ${escapeHtml(t.state || "DONE")}"></span><span class="tool-name">${escapeHtml(t.label || "tool")}</span>${countHtml}<span class="tool-detail">${escapeHtml(t.detail || "")}</span>${linesHtml}<span class="tool-dur">${dur}</span></button>${out}</div>`;
         })
         .join("");
-      parts.push(`<div class="tool-list">${tHtml}</div>`);
+      parts.push(`<div class="tool-list">${expandHtml}${tHtml}</div>`);
     }
 
     if (msg.text) {
@@ -1442,7 +1899,8 @@
           const delLbl = state.confirmDeleteKey === dKey ? "Confirm?" : "Del";
           const delCls = state.confirmDeleteKey === dKey ? " confirm" : "";
           const count = (c.messages || []).length;
-          return `<div class="chat-row${active}" data-open-pocket="${c.id}"><div class="chat-row-main"><div class="chat-row-title" dir="auto">${escapeHtml(c.title)}</div><div class="chat-row-meta">${count} msgs${c.conversationId ? " · synced" : ""}</div></div><div class="chat-row-acts"><button class="row-act${c.pinned ? " pinned" : ""}" data-pin="${c.id}" type="button" title="Pin">★</button><button class="row-act" data-ren-pocket="${c.id}" type="button">Edit</button><button class="row-act${delCls}" data-del-pocket="${c.id}" type="button">${delLbl}</button></div></div>`;
+          const runningDot = getTurnForChat(c.id) ? '<span class="chat-running-dot" title="Running"></span>' : "";
+          return `<div class="chat-row${active}" data-open-pocket="${c.id}"><div class="chat-row-main"><div class="chat-row-title" dir="auto">${runningDot}${escapeHtml(c.title)}</div><div class="chat-row-meta">${count} msgs${getTurnForChat(c.id) ? " · running" : (c.conversationId ? " · synced" : "")}</div></div><div class="chat-row-acts"><button class="row-act${c.pinned ? " pinned" : ""}" data-pin="${c.id}" type="button" title="Pin">★</button><button class="row-act" data-ren-pocket="${c.id}" type="button">Edit</button><button class="row-act${delCls}" data-del-pocket="${c.id}" type="button">${delLbl}</button></div></div>`;
         })
         .join("");
     } else {
@@ -1498,6 +1956,43 @@
       .join("");
   }
 
+  function setQuotaLoading(loading) {
+    state.quotaLoading = Boolean(loading);
+    if (state.quotaTimer) {
+      clearTimeout(state.quotaTimer);
+      state.quotaTimer = 0;
+    }
+    if (el.btnRefreshQuota) {
+      el.btnRefreshQuota.disabled = state.quotaLoading;
+      el.btnRefreshQuota.textContent = state.quotaLoading ? "..." : "Refresh";
+    }
+  }
+
+  function requestQuotaRefresh({ showLoading = false } = {}) {
+    if (!state.daemonConnected) {
+      if (showLoading) showSnack("Connect daemon first");
+      return;
+    }
+    if (state.quotaLoading) return;
+    setQuotaLoading(true);
+    if (showLoading || !state.quota || !Array.isArray(state.quota.groups) || !state.quota.groups.length) {
+      el.quotaBody.innerHTML = `<div class="muted-note">Fetching quota...</div>`;
+    }
+    const ok = sendDaemon({ type: "agy_quota", id: uid("q") });
+    if (!ok) {
+      setQuotaLoading(false);
+      renderQuotaSheet();
+      showSnack("Failed to request quota");
+      return;
+    }
+    state.quotaTimer = setTimeout(() => {
+      if (!state.quotaLoading) return;
+      setQuotaLoading(false);
+      renderQuotaSheet();
+      showSnack("Quota refresh timed out — tap Refresh");
+    }, 20000);
+  }
+
   function openMoreSheet(autoRefreshQuota = false) {
     closeAllSheets();
     syncDaemonStatusOnce();
@@ -1506,7 +2001,7 @@
     el.sheetBackdrop.classList.remove("hidden");
     el.sheetMore.classList.remove("hidden");
     if (autoRefreshQuota && state.daemonConnected) {
-      sendDaemon({ type: "agy_quota", id: uid("q") });
+      requestQuotaRefresh({ showLoading: false });
     }
     pushBackState();
   }
@@ -1516,6 +2011,9 @@
       el.quotaBody.innerHTML = `<div class="muted-note">Tap Refresh to load quota.</div>`;
       return;
     }
+    const updatedLine = state.quota.updatedAt
+      ? `<div class="quota-desc" style="margin-top:8px;opacity:0.75;">Updated ${escapeHtml(new Date(state.quota.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}</div>`
+      : "";
     el.quotaBody.innerHTML = state.quota.groups
       .map((g) => {
         const buckets = (g.buckets || [])
@@ -1527,7 +2025,7 @@
           .join("");
         return `<div class="quota-group-title">${escapeHtml(g.name || "Models")}</div>${buckets}`;
       })
-      .join("");
+      .join("") + updatedLine;
   }
 
   function openRenameDialog(scope, id, currentTitle) {
@@ -1589,12 +2087,24 @@
     }
   });
   el.btnModels.addEventListener("click", openModelsSheet);
-  el.btnMore.addEventListener("click", () => openMoreSheet(false));
+  el.btnMore.addEventListener("click", () => openMoreSheet(true));
   el.btnNewChat.addEventListener("click", () => {
     createChat("New Chat");
     renderAllMessages();
+    renderConnectionUI();
     el.promptInput.focus();
   });
+  if (el.btnBtwClose) {
+    el.btnBtwClose.addEventListener("click", () => {
+      state.btwActiveReqId = "";
+      el.btwCard.classList.add("hidden");
+    });
+  }
+  if (el.btnBtwCopy) {
+    el.btnBtwCopy.addEventListener("click", () => {
+      if (state.btwLastAnswer) copyText(state.btwLastAnswer, el.btnBtwCopy);
+    });
+  }
   el.btnRenameCurrent.addEventListener("click", () => {
     const c = getActiveChat();
     if (c) openRenameDialog("pocket", c.id, c.title);
@@ -1611,6 +2121,7 @@
     el.promptInput.dir = detectDir(el.promptInput.value);
     autoResizeInput();
     updateSlashMenu();
+    renderConnectionUI();
   });
 
   el.btnShowEarlier.addEventListener("click", () => {
@@ -1653,6 +2164,7 @@
     el.promptInput.value = cmd === "/resume" || cmd === "/models" || cmd === "/quota" || cmd === "/clear" ? cmd : `${cmd} `;
     hideSlashMenu();
     autoResizeInput();
+    renderConnectionUI();
     if (cmd === "/resume" || cmd === "/models" || cmd === "/quota" || cmd === "/clear") {
       handleSendOrStop();
     } else {
@@ -1678,7 +2190,27 @@
   el.messages.addEventListener("click", (e) => {
     const thoughtBtn = e.target.closest(".thought-toggle");
     if (thoughtBtn) {
-      thoughtBtn.parentElement.classList.toggle("open");
+      const box = thoughtBtn.parentElement;
+      const isNowOpen = box.classList.toggle("open");
+      const peek = box.querySelector(".thought-peek");
+      if (peek) peek.classList.toggle("hidden", isNowOpen);
+      return;
+    }
+    const expandToolsBtn = e.target.closest(".tools-expand-btn");
+    if (expandToolsBtn) {
+      const card = expandToolsBtn.closest(".asst-card");
+      if (card) {
+        const msgIdx = Number(card.id.replace("asst-card-", ""));
+        const chat = getActiveChat();
+        const m = chat && chat.messages[msgIdx];
+        if (m) {
+          const nextExpanded = card.dataset.toolsExpanded !== "1";
+          const isStreaming = Boolean(state.activeTurn && state.activeTurn.chatId === chat.id && state.activeTurn.msgIndex === msgIdx);
+          const thoughtOpen = card.querySelector(".thought-box")?.classList.contains("open") || false;
+          const openTools = new Set(Array.from(card.querySelectorAll(".tool-chip.open")).map((n) => n.dataset.toolKey || n.dataset.toolIdx));
+          updateAssistantCardEl(card, m, msgIdx, isStreaming, thoughtOpen, openTools, nextExpanded);
+        }
+      }
       return;
     }
     const toolBtn = e.target.closest(".tool-head");
@@ -1790,6 +2322,7 @@
       saveChats();
       closeAllSheets();
       renderAllMessages();
+      renderConnectionUI();
       scrollToBottom(true);
       return;
     }
@@ -1824,9 +2357,7 @@
 
   // Quota & Diagnostics Events
   el.btnRefreshQuota.addEventListener("click", () => {
-    if (!state.daemonConnected) { showSnack("Connect daemon first"); return; }
-    el.quotaBody.innerHTML = `<div class="muted-note">Fetching quota...</div>`;
-    sendDaemon({ type: "agy_quota", id: uid("q") });
+    requestQuotaRefresh({ showLoading: true });
   });
   el.btnDiagPing.addEventListener("click", sendPing);
   el.btnDiagStart.addEventListener("click", () => startDaemon(true));
@@ -1868,19 +2399,145 @@
     el.dialogRename.classList.add("hidden");
   });
 
+  function stopChatSyncState() {
+    state.syncingChat = false;
+    if (state.syncTimer) {
+      clearTimeout(state.syncTimer);
+      state.syncTimer = 0;
+    }
+    if (el.btnSyncChat) el.btnSyncChat.classList.remove("is-syncing");
+  }
+
+  function syncCurrentChat({ silent = false, allowUnstick = true } = {}) {
+    syncDaemonStatusOnce();
+    const chat = getChatById(state.activeChatId);
+
+    // Unstick any frozen turn when user taps Refresh (or after long silence)
+    if (allowUnstick && state.activeTurn) {
+      const idleMs = Date.now() - (state.activeTurn.lastEventAt || state.activeTurn.startedAt || 0);
+      if (!state.daemonConnected || idleMs > 10000) {
+        if (chat && chat.conversationId) state.needsSyncChatId = chat.id;
+        saveChats();
+        endActiveTurnWithError("Refreshed — syncing latest reply from Termux.");
+      }
+    }
+
+    if (!state.daemonConnected) {
+      if (chat && chat.conversationId) state.pendingSyncChatId = chat.id;
+      if (hasDaemonBridge()) {
+        startDaemon(!silent);
+        if (!silent) showSnack("Reconnecting & syncing latest replies...");
+      } else if (!silent) {
+        showSnack("Daemon bridge unavailable");
+      }
+      return;
+    }
+
+    if (!chat || !chat.conversationId) {
+      if (!silent) showSnack(chat ? "No synced Termux chat yet" : "Ready");
+      return;
+    }
+
+    // Clear any stale in-flight buffer so Refresh always wins cleanly
+    state.loadingChatBuf = null;
+    stopChatSyncState();
+    state.syncingChat = true;
+    if (el.btnSyncChat) el.btnSyncChat.classList.add("is-syncing");
+    if (!silent) showSnack("Syncing latest replies...");
+
+    const ok = sendDaemon({ type: "agy_load_chat", id: uid("load"), conversationId: chat.conversationId });
+    if (!ok) {
+      stopChatSyncState();
+      state.pendingSyncChatId = chat.id;
+      if (!silent) showSnack("Reconnect failed — tap Refresh again");
+      return;
+    }
+    state.syncTimer = setTimeout(() => {
+      if (state.syncingChat) {
+        stopChatSyncState();
+        state.loadingChatBuf = null;
+        if (!silent) showSnack("Sync timed out — tap Refresh to retry");
+      }
+    }, 12000);
+  }
+
+  function repairStaleStreamingMessages() {
+    let repaired = false;
+    let resumeChatId = null;
+    for (const chat of state.chats) {
+      if (!Array.isArray(chat.messages)) continue;
+      for (const m of chat.messages) {
+        if (m && m.status === "streaming") {
+          m.status = "error";
+          m.phase = "Interrupted";
+          if (!m.error) m.error = "Interrupted by disconnect — tap Refresh to sync.";
+          repaired = true;
+          if (chat.id === state.activeChatId && chat.conversationId) {
+            resumeChatId = chat.id;
+          }
+        }
+      }
+    }
+    if (repaired) saveChats();
+    if (resumeChatId) state.pendingSyncChatId = resumeChatId;
+  }
+
+  // Refresh & Sync button
+  if (el.btnSyncChat) {
+    el.btnSyncChat.addEventListener("click", () => {
+      syncCurrentChat({ silent: false, allowUnstick: true });
+    });
+  }
+
   // Back button closes sheets
   window.addEventListener("popstate", () => {
     if (anySheetOpen()) closeAllSheets();
   });
 
-  // Refresh status once when app returns to foreground (no polling interval!)
+  // Save state on Wi-Fi drop and auto-recover + sync on Wi-Fi return
+  window.addEventListener("offline", () => {
+    saveChats();
+    const chat = getChatById(state.activeChatId);
+    if (chat && chat.conversationId) state.needsSyncChatId = chat.id;
+    showSnack("Offline — progress saved locally");
+  });
+
+  window.addEventListener("online", () => {
+    setTimeout(() => {
+      syncDaemonStatusOnce();
+      const chat = getChatById(state.activeChatId);
+      if (!state.daemonConnected && hasDaemonBridge()) {
+        if (chat && chat.conversationId) state.pendingSyncChatId = chat.id;
+        startDaemon(false);
+      } else if (state.daemonConnected && chat && chat.conversationId && !state.activeTurn) {
+        if (state.needsSyncChatId === chat.id || state.pendingSyncChatId === chat.id) {
+          syncCurrentChat({ silent: true, allowUnstick: false });
+        }
+      }
+    }, 600);
+  });
+
+  // Save on hide; refresh status & auto-unstick on return to foreground
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) syncDaemonStatusOnce();
+    if (document.hidden) {
+      saveChats();
+      return;
+    }
+    syncDaemonStatusOnce();
+    if (state.activeTurn && !state.daemonConnected) {
+      const chat = getChatById(state.activeTurn.chatId);
+      if (chat && chat.conversationId) state.needsSyncChatId = chat.id;
+      saveChats();
+      endActiveTurnWithError("Disconnected while away — tap Refresh to sync.");
+    } else if (state.needsSyncChatId && state.needsSyncChatId === state.activeChatId && state.daemonConnected && !state.activeTurn) {
+      syncCurrentChat({ silent: true, allowUnstick: false });
+    }
   });
 
   // --- Boot (<30ms AMOLED paint) ---
   function init() {
     loadState();
+    repairStaleStreamingMessages();
     renderAllMessages();
     syncDaemonStatusOnce();
     if (!state.daemonConnected && hasDaemonBridge()) {

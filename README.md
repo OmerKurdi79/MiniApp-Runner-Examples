@@ -4,7 +4,7 @@ Official standalone MiniApps for [MiniApp Runner](https://github.com/OmerKurdi79
 
 ## Included MiniApps
 
-- **AGY Pocket** (`agy-pocket-v1.0.0`) — Local Antigravity CLI chat UI over Termux Daemon Bridge
+- **AGY Pocket** (`agy-pocket-v1.1.0`) — Local Antigravity CLI chat UI over Termux Daemon Bridge
 - **Calculator** (`calculator-v1.0.0`) — Minimal offline dark calculator
 - **Command Deck** (`command-deck-v1.0.0`) — Quick Termux command launcher
 - **Gallery** (`gallery-v1.0.0`) — Fast native MediaStore photo/video gallery

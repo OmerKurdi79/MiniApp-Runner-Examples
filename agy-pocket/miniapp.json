@@ -1,11 +1,11 @@
 {
+  "name": "AGY Pocket",
+  "version": "1.1.0",
+  "repo": "OmerKurdi79/MiniApp-Runner-Examples",
+  "tagPrefix": "agy-pocket-v",
+  "asset": "agy-pocket.miniapp",
   "keepAlive": true,
   "permissions": [
     "termux"
-  ],
-  "name": "AGY Pocket",
-  "version": "1.0.0",
-  "repo": "OmerKurdi79/MiniApp-Runner-Examples",
-  "tagPrefix": "agy-pocket-v",
-  "asset": "agy-pocket.miniapp"
+  ]
 }
