@@ -1,6 +1,6 @@
 # Command Deck (Shizuku + Termux Control Panel)
 
-A clean, customizable Android control panel for **Shizuku** and **Termux** built as a single ~78 KB HTML MiniApp inside [MiniApp Runner](../../README.md).
+A clean, customizable Android control panel for **Shizuku** and **Termux** built as a single ~78 KB HTML MiniApp inside [MiniApp Runner](https://github.com/OmerKurdi79/MiniApp-Runner-Release).
 
 Create your own **ON/OFF switches** or **one-tap actions** backed by `runShizukuAsync` or `runTermuxAsync`, with live status checks, a quick runner console, and execution history — no APK rebuilds required.
 
@@ -29,7 +29,7 @@ Tap **+** at the top right to add your own Shizuku, Termux, or ADB-reference swi
 
 ## Prerequisites
 
-1. **[MiniApp Runner](../../releases)** (`v1.0.1` or newer recommended — includes the Shizuku timeout fix and Termux `errCode` fix).
+1. **[MiniApp Runner](https://github.com/OmerKurdi79/MiniApp-Runner-Release/releases)** (`v1.0.1` or newer recommended — includes the Shizuku timeout fix and Termux `errCode` fix).
 2. **Shizuku** running and granted permission when prompted (for Shizuku switches/commands).
 3. **Termux** (optional, for Termux actions) with `allow-external-apps=true` in `~/.termux/termux.properties` (run `termux-reload-settings` afterwards).
 

@@ -20,7 +20,7 @@ A fast, offline-first local photo gallery and image editor MiniApp for **MiniApp
 ## How to Install
 
 1. **Download this folder:**
-   - **1-tap folder ZIP:** [Download `gallery`](https://download-directory.github.io/?url=https://github.com/OmerKurdi79/MiniApp-Runner-Release/tree/main/examples/gallery) (or use **Code → Download ZIP** on the repo page).
+   - **1-tap `.miniapp` download:** [Download `gallery.miniapp`](https://github.com/OmerKurdi79/MiniApp-Runner-Examples/releases/download/gallery-v1.0.0/gallery.miniapp) — open it with **MiniApp Runner** (or use **Import** inside the app).
 2. **Copy these files into a subfolder on your phone:**
    ```text
    /sdcard/Download/MiniApps/APPs/gallery/

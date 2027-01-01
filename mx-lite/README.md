@@ -1,6 +1,6 @@
 # MX Lite (Local Video & Audio Player)
 
-A fast, sleek, offline-first local media player built as a single ~273 KB HTML MiniApp inside [MiniApp Runner](../../README.md) — powered by the native **Media3 ExoPlayer + NextLib FFmpeg** bridge (`inlinePlayerStartEx`), **MediaStore** folder scanning, and **MediaSession** lockscreen controls.
+A fast, sleek, offline-first local media player built as a single ~273 KB HTML MiniApp inside [MiniApp Runner](https://github.com/OmerKurdi79/MiniApp-Runner-Release) — powered by the native **Media3 ExoPlayer + NextLib FFmpeg** bridge (`inlinePlayerStartEx`), **MediaStore** folder scanning, and **MediaSession** lockscreen controls.
 
 ---
 
@@ -28,7 +28,7 @@ A fast, sleek, offline-first local media player built as a single ~273 KB HTML M
 
 ## Prerequisites
 
-1. **[MiniApp Runner](../../releases)** (`v1.0.2` or newer recommended — includes inline player stability & media state sync improvements).
+1. **[MiniApp Runner](https://github.com/OmerKurdi79/MiniApp-Runner-Release/releases)** (`v1.0.2` or newer recommended — includes inline player stability & media state sync improvements).
 
 ---
 

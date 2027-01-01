@@ -19,7 +19,7 @@ A lightweight floating system monitor MiniApp for **MiniApp Runner** showcasing 
 ## How to Install
 
 1. **Download this folder:**
-   - **1-tap folder ZIP:** [Download `ram-pill`](https://download-directory.github.io/?url=https://github.com/OmerKurdi79/MiniApp-Runner-Release/tree/main/examples/ram-pill) (or use **Code → Download ZIP** on the repo page).
+   - **1-tap `.miniapp` download:** [Download `ram-pill.miniapp`](https://github.com/OmerKurdi79/MiniApp-Runner-Examples/releases/download/ram-pill-v1.0.0/ram-pill.miniapp) — open it with **MiniApp Runner** (or use **Import** inside the app).
 2. **Copy these files into a subfolder on your phone:**
    ```text
    /sdcard/Download/MiniApps/APPs/ram-pill/
