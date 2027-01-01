@@ -1,0 +1,13 @@
+{
+  "keepAlive": false,
+  "fullscreen": false,
+  "landscape": false,
+  "autoPip": false,
+  "virtualOrigin": false,
+  "torrServer": false,
+  "name": "Command Deck",
+  "version": "1.0.0",
+  "repo": "OmerKurdi79/MiniApp-Runner-Examples",
+  "tagPrefix": "command-deck-v",
+  "asset": "command-deck.miniapp"
+}

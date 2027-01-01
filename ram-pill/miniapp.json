@@ -1,0 +1,13 @@
+{
+  "name": "RAM Pill",
+  "keepAlive": true,
+  "fullscreen": false,
+  "landscape": false,
+  "autoPip": false,
+  "virtualOrigin": false,
+  "torrServer": false,
+  "version": "1.0.0",
+  "repo": "OmerKurdi79/MiniApp-Runner-Examples",
+  "tagPrefix": "ram-pill-v",
+  "asset": "ram-pill.miniapp"
+}

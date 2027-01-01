@@ -1,0 +1,13 @@
+{
+  "name": "Power Log",
+  "keepAlive": false,
+  "fullscreen": false,
+  "landscape": false,
+  "autoPip": false,
+  "virtualOrigin": false,
+  "torrServer": false,
+  "version": "1.0.0",
+  "repo": "OmerKurdi79/MiniApp-Runner-Examples",
+  "tagPrefix": "power-log-v",
+  "asset": "power-log.miniapp"
+}

@@ -1,0 +1,12 @@
+{
+  "keepAlive": false,
+  "fullscreen": false,
+  "landscape": false,
+  "autoPip": false,
+  "virtualOrigin": false,
+  "name": "MX Lite",
+  "version": "1.0.0",
+  "repo": "OmerKurdi79/MiniApp-Runner-Examples",
+  "tagPrefix": "mx-lite-v",
+  "asset": "mx-lite.miniapp"
+}
