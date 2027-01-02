@@ -1,0 +1,14 @@
+{
+  "name": "App Vault",
+  "keepAlive": false,
+  "fullscreen": false,
+  "landscape": false,
+  "autoPip": false,
+  "virtualOrigin": false,
+  "disableToolbar": false,
+  "torrServer": false,
+  "version": "1.0.0",
+  "repo": "OmerKurdi79/MiniApp-Runner-Examples",
+  "tagPrefix": "app-vault-v",
+  "asset": "app-vault.miniapp"
+}

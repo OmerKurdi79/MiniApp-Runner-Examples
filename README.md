@@ -5,6 +5,7 @@ Standalone MiniApps for [MiniApp Runner](https://github.com/OmerKurdi79/MiniApp-
 ## Included MiniApps
 
 - **AGY Pocket** (`agy-pocket-v1.1.0`) — Mobile UI for Antigravity CLI over Termux Daemon Bridge
+- **App Vault** (`app-vault-v1.0.0`) — Shizuku RAM manager, freezer (Disable/Suspend), privacy toggles, and safe UAD debloater
 - **Calculator** (`calculator-v1.0.0`) — Minimal offline dark calculator
 - **Command Deck** (`command-deck-v1.0.0`) — Quick Termux & Shizuku command deck
 - **Gallery** (`gallery-v1.0.0`) — Fast native MediaStore photo/video gallery
