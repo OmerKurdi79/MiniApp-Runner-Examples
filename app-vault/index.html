@@ -4,7 +4,20 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>App Vault</title>
-  <link rel="stylesheet" href="style.css?v=14" />
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem("app_vault_prefs_v1");
+        var mode = raw ? (JSON.parse(raw).theme || "dark") : "dark";
+        var resolved = mode === "light" ? "light"
+          : (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+        document.documentElement.dataset.theme = resolved;
+      } catch (e) {
+        document.documentElement.dataset.theme = "dark";
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css?v=15" />
 </head>
 <body>
   <div class="app-shell">
@@ -414,6 +427,16 @@
 
         <div class="sheet-body">
           <div class="settings-block">
+            <span class="section-mini-title">Appearance</span>
+            <div class="theme-seg" id="themeModeSeg">
+              <button class="mode-btn" data-theme="system" type="button">System</button>
+              <button class="mode-btn" data-theme="light" type="button">Light</button>
+              <button class="mode-btn active" data-theme="dark" type="button">Dark</button>
+            </div>
+            <p class="settings-hint" id="themeModeHint">Always uses AMOLED dark mode.</p>
+          </div>
+
+          <div class="settings-block">
             <span class="section-mini-title">Default Freeze Mode</span>
             <div class="mode-seg" id="freezeModeSeg">
               <button class="mode-btn active" data-mode="disable" type="button">Disable</button>
@@ -468,6 +491,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=18"></script>
+  <script src="app.js?v=19"></script>
 </body>
 </html>

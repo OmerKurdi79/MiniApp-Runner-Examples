@@ -7,7 +7,7 @@
   "virtualOrigin": false,
   "disableToolbar": false,
   "torrServer": false,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "repo": "OmerKurdi79/MiniApp-Runner-Examples",
   "tagPrefix": "app-vault-v",
   "asset": "app-vault.miniapp"

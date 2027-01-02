@@ -1,8 +1,10 @@
 # App Vault
 
-An AMOLED app manager, RAM viewer, freezer, and safe debloater MiniApp for **MiniApp Runner** — inspired by Hail, Canta, AppOps, and Brevent, powered by native `Installed Apps` + optional Shizuku.
+An app manager, RAM viewer, freezer, and safe debloater MiniApp for **MiniApp Runner** — inspired by Hail, Canta, AppOps, and Brevent, powered by native `Installed Apps` + optional Shizuku.
 
 ## Features
+
+- **System / Light / Dark Theme:** Choose AMOLED **Dark**, crisp **Light**, or **System** (automatically matches your phone's light/dark schedule).
 
 - **Live RAM & Kernel Breakdown:** Shows real-time total RAM plus per-app **PSS**, **RSS**, **Swap**, and private/shared breakdown (works even for paused background apps, with full `Java` / `Native` / `Graphics` / `Code` split when open).
 - **Disable & Suspend Freeze Modes:** Choose between **Disable** (completely hides the app and halts it) or **Suspend** (turns its icon grayscale and silences notifications while keeping it visible).
@@ -21,7 +23,7 @@ An AMOLED app manager, RAM viewer, freezer, and safe debloater MiniApp for **Min
 
 ## How to Install
 
-1. **1-tap `.miniapp` download:** [Download `app-vault.miniapp`](https://github.com/OmerKurdi79/MiniApp-Runner-Examples/releases/download/app-vault-v1.0.0/app-vault.miniapp) — open it with **MiniApp Runner** (or use **Import** inside the app).
+1. **1-tap `.miniapp` download:** [Download `app-vault.miniapp`](https://github.com/OmerKurdi79/MiniApp-Runner-Examples/releases/download/app-vault-v1.1.0/app-vault.miniapp) — open it with **MiniApp Runner** (or use **Import** inside the app).
 2. **Or copy these files into a subfolder on your phone:**
    ```text
    /sdcard/Download/MiniApps/APPs/app-vault/

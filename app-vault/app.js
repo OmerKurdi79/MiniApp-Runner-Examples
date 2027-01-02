@@ -83,6 +83,15 @@
     ["#19281d", "#6fcf97"],
   ];
 
+  const AVATAR_PALETTE_LIGHT = [
+    ["#dbeafe", "#1d4ed8"],
+    ["#ccfbf1", "#0f766e"],
+    ["#ede9fe", "#6d28d9"],
+    ["#fef3c7", "#b45309"],
+    ["#ffe4e6", "#be123c"],
+    ["#dcfce7", "#15803d"],
+  ];
+
   const state = {
     tab: "ram", // "ram" | "apps" | "frozen"
     filter: "all", // "all" | "user" | "system" | "running" | "frozen" | "limited" | "pinned" | "removed"
@@ -117,6 +126,7 @@
     snackRimAnim: 0,
     confirmCallback: null,
     // Persistent user prefs (compact)
+    theme: "dark", // "system" | "light" | "dark"
     freezeMode: "disable", // "disable" | "suspend"
     pinnedPkgs: new Set(),
     tagsByPkg: {}, // pkg -> string[]
@@ -232,6 +242,8 @@
     dBtnUninstall: $("dBtnUninstall"),
     settingsBackdrop: $("settingsBackdrop"),
     sClose: $("sClose"),
+    themeModeSeg: $("themeModeSeg"),
+    themeModeHint: $("themeModeHint"),
     freezeModeSeg: $("freezeModeSeg"),
     freezeModeHint: $("freezeModeHint"),
     sBtnExport: $("sBtnExport"),
@@ -286,7 +298,8 @@
   }
 
   function avatarColors(pkg) {
-    return AVATAR_PALETTE[hashStr(pkg) % AVATAR_PALETTE.length];
+    const pal = document.documentElement.dataset.theme === "light" ? AVATAR_PALETTE_LIGHT : AVATAR_PALETTE;
+    return pal[hashStr(pkg) % pal.length];
   }
 
   function prettyName(pkg) {
@@ -339,11 +352,43 @@
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }
 
-  // --- Prefs (Freeze mode, Pinned/Whitelist, Tags) ---
+  // --- Theme (System / Light / Dark) ---
+  const themeMediaQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+
+  function resolveTheme(mode) {
+    if (mode === "light") return "light";
+    if (mode === "system" && themeMediaQuery && themeMediaQuery.matches) return "light";
+    return "dark";
+  }
+
+  function applyTheme(mode) {
+    const valid = mode === "system" || mode === "light" || mode === "dark" ? mode : "dark";
+    state.theme = valid;
+    document.documentElement.dataset.theme = resolveTheme(valid);
+  }
+
+  if (themeMediaQuery) {
+    const onSystemThemeChange = () => {
+      if (state.theme === "system") {
+        document.documentElement.dataset.theme = resolveTheme("system");
+        renderAll();
+      }
+    };
+    if (typeof themeMediaQuery.addEventListener === "function") {
+      themeMediaQuery.addEventListener("change", onSystemThemeChange);
+    } else if (typeof themeMediaQuery.addListener === "function") {
+      themeMediaQuery.addListener(onSystemThemeChange);
+    }
+  }
+
+  // --- Prefs (Theme, Freeze mode, Pinned/Whitelist, Tags) ---
   function loadPrefs() {
     try {
       const data = safeParse(localStorage.getItem(PREFS_KEY), null);
       if (!data) return;
+      if (data.theme === "system" || data.theme === "light" || data.theme === "dark") {
+        state.theme = data.theme;
+      }
       if (data.freezeMode === "suspend" || data.freezeMode === "disable") {
         state.freezeMode = data.freezeMode;
       }
@@ -359,6 +404,7 @@
   function savePrefs() {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({
+        theme: state.theme,
         freezeMode: state.freezeMode,
         pinned: Array.from(state.pinnedPkgs),
         tags: state.tagsByPkg,
@@ -1975,6 +2021,7 @@
     const payload = {
       app: "App Vault",
       exportedAt: new Date().toISOString(),
+      theme: state.theme,
       freezeMode: state.freezeMode,
       pinned: Array.from(state.pinnedPkgs),
       tags: state.tagsByPkg,
@@ -2003,6 +2050,7 @@
       showSnack("No valid backup JSON found.");
       return;
     }
+    if (data.theme === "system" || data.theme === "light" || data.theme === "dark") applyTheme(data.theme);
     if (data.freezeMode === "suspend" || data.freezeMode === "disable") state.freezeMode = data.freezeMode;
     if (Array.isArray(data.pinned)) state.pinnedPkgs = new Set(data.pinned.map(String));
     if (data.tags && typeof data.tags === "object") state.tagsByPkg = data.tags;
@@ -2523,6 +2571,12 @@
 
   // --- Settings Sheet ---
   function updateSettingsView() {
+    el.themeModeSeg.querySelectorAll(".mode-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.theme === state.theme);
+    });
+    el.themeModeHint.textContent = state.theme === "system"
+      ? "Automatically follows your phone's light/dark schedule."
+      : (state.theme === "light" ? "Always uses light mode." : "Always uses AMOLED dark mode.");
     el.freezeModeSeg.querySelectorAll(".mode-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.mode === state.freezeMode);
     });
@@ -3004,6 +3058,14 @@
   el.settingsBackdrop.addEventListener("click", (e) => {
     if (e.target === el.settingsBackdrop) closeSettings(false);
   });
+  el.themeModeSeg.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-theme]");
+    if (!btn) return;
+    applyTheme(btn.dataset.theme);
+    savePrefs();
+    updateSettingsView();
+    renderAll();
+  });
   el.freezeModeSeg.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-mode]");
     if (!btn) return;
@@ -3082,6 +3144,7 @@
   // --- Boot ---
   function init() {
     loadPrefs();
+    applyTheme(state.theme);
     initDiskIconCache();
     loadUadFromDisk();
     loadCache();
