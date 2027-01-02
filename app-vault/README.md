@@ -15,9 +15,9 @@ An AMOLED app manager, RAM viewer, freezer, and safe debloater MiniApp for **Min
 
 ## Screenshots
 
-| RAM Home | App Details | All Apps | Frozen & Limited |
-| :---: | :---: | :---: | :---: |
-| ![RAM Home](screenshots/01-ram-home.jpg) | ![App Details](screenshots/02-app-details.jpg) | ![All Apps](screenshots/03-all-apps.jpg) | ![Frozen & Limited](screenshots/04-frozen-and-limited.jpg) |
+| RAM Home | App Details | All Apps | Frozen & Limited | Settings |
+| :---: | :---: | :---: | :---: | :---: |
+| ![RAM Home](screenshots/01-ram-home.jpg) | ![App Details](screenshots/02-app-details.jpg) | ![All Apps](screenshots/03-all-apps.jpg) | ![Frozen & Limited](screenshots/04-frozen-and-limited.jpg) | ![Settings](screenshots/05-settings.jpg) |
 
 ## How to Install
 
